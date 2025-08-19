@@ -1,0 +1,87 @@
+version: "3.9"
+
+x-app-base: &app-base
+  build:
+    context: .
+    dockerfile: Dockerfile
+  image: rag-app:latest
+  env_file:
+    - .env
+  environment:
+    HF_HOME: /cache/huggingface
+    TRANSFORMERS_CACHE: /cache/huggingface
+    FASTEMBED_CACHE_PATH: /cache/fastembed
+    PYTHONPATH: /app/src
+    WATCHFILES_FORCE_POLLING: "1" # для Windows + --reload
+    PYTHONDONTWRITEBYTECODE: "1"
+  volumes:
+    - models_cache:/cache
+    - ./src:/app/src
+  working_dir: /app
+  depends_on:
+    - qdrant
+    - redis
+  restart: unless-stopped
+
+services:
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: rag_qdrant
+    ports: ["6333:6333"]
+    volumes:
+      - qdrant_storage:/qdrant/storage
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: rag_redis
+    ports: ["6379:6379"]
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    restart: unless-stopped
+
+  retriever:
+    <<: *app-base
+    container_name: retriever
+    ports: ["8001:8001"]
+    command:
+      [
+        "uvicorn", "retriever.app:app",
+        "--host","0.0.0.0","--port","8001",
+        "--reload",
+        "--reload-dir","/app/src/retriever",
+        "--reload-dir","/app/src/shared"
+      ]
+
+  generator:
+    <<: *app-base
+    container_name: generator
+    ports: ["8002:8002"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    command:
+      [
+        "uvicorn", "generator.app:app",
+        "--host","0.0.0.0","--port","8002",
+        "--reload",
+        "--reload-dir","/app/src/generator",
+        "--reload-dir","/app/src/shared"
+      ]
+
+  bot:
+    <<: *app-base
+    container_name: tg_bot
+    command: ["python", "-m", "bot.app"]
+    depends_on:
+      - retriever
+      - generator
+      - qdrant
+      - redis
+
+volumes:
+  qdrant_storage:
+  models_cache:
